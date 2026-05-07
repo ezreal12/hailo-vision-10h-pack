@@ -1,0 +1,322 @@
+# ==============================================================================
+# Frigate NVR + Hailo-8L Zone 기반 고급 탐지 설정 예제
+# Advanced Zone-Based Detection with Hailo-8L
+#
+# 대상 환경 / Target environment:
+#   - Raspberry Pi 5 + Hailo-8L (AI HAT)
+#   - Frigate NVR 0.14+
+#   - Zone 조건부 MQTT 알림 + Home Assistant 연동
+#
+# ⚠️  주의 / WARNING:
+#   Hailo-10H (AI HAT+ 2, 40 TOPS) VLM은 현재 Frigate 미지원
+#   Hailo-10H VLM is NOT supported in Frigate yet (planned for 0.19+)
+#   이 파일은 Hailo-8L CNN 기반 객체 탐지 예제입니다.
+#   This file demonstrates CNN-based object detection using Hailo-8L only.
+#
+# Zone 개념 / Zone Concept:
+#   Zone은 카메라 프레임 내 특정 다각형 영역을 정의합니다.
+#   객체가 Zone에 진입했을 때만 알림을 보낼 수 있습니다.
+#   Zones define polygon regions within camera frames.
+#   Alerts can be triggered only when objects enter specific zones.
+#
+# Community PR (Hailo-10H VLM): https://github.com/blakeblackshear/frigate/pull/22916
+# ==============================================================================
+
+# ------------------------------------------------------------------------------
+# MQTT 브로커 설정 / MQTT Broker Configuration
+# Home Assistant와 연동하려면 HA의 MQTT 브로커 주소로 변경하세요.
+# For Home Assistant integration, set host to HA's MQTT broker address.
+# ------------------------------------------------------------------------------
+mqtt:
+  enabled: true
+  host: 192.168.1.10        # Home Assistant 서버 IP (또는 localhost)
+  port: 1883
+  topic_prefix: frigate     # HA에서 frigate/# 토픽 구독 / HA subscribes to frigate/#
+  # user: ha_mqtt_user      # Home Assistant MQTT 사용자 / HA MQTT user
+  # password: ha_mqtt_pass  # Home Assistant MQTT 패스워드 / HA MQTT password
+  stats_interval: 60        # 통계 게시 주기(초) / Stats publish interval (seconds)
+
+# ------------------------------------------------------------------------------
+# Hailo-8L 탐지기 설정 / Hailo-8L Detector Configuration
+# ------------------------------------------------------------------------------
+detectors:
+  hailo8l:
+    type: hailo8l
+    device: PCIe
+    # num_threads: 2
+
+# ------------------------------------------------------------------------------
+# 모델 설정 / Model Configuration
+# ------------------------------------------------------------------------------
+model:
+  path: /hailo-models/yolov8s_hailo8l.hef
+  width: 640
+  height: 640
+  input_tensor: nhwc
+  input_pixel_format: rgb
+
+# ------------------------------------------------------------------------------
+# 전역 녹화 설정 / Global Record Configuration
+# retain.days: 7 — 7일간 녹화 보존 (요구사항)
+# retain.days: 7 — Retain recordings for 7 days (as required)
+# ------------------------------------------------------------------------------
+record:
+  enabled: true
+  retain:
+    days: 7                 # 7일 보존 (기본값) / 7-day retention (default)
+    mode: motion            # 움직임 감지 구간만 저장 / Save motion segments only
+  events:
+    retain:
+      default: 7
+      mode: active_objects
+    # 개별 객체 유형별 보존 기간 오버라이드
+    # Per-object type retention override
+    objects:
+      person: 14            # 사람 이벤트는 2주 보존 / Person events: 2 weeks
+      car: 7                # 차량 이벤트: 1주 / Car events: 1 week
+
+# ------------------------------------------------------------------------------
+# 전역 스냅샷 설정 / Global Snapshot Configuration
+# ------------------------------------------------------------------------------
+snapshots:
+  enabled: true
+  timestamp: true
+  bounding_box: true
+  retain:
+    default: 7
+
+# ------------------------------------------------------------------------------
+# 전역 객체 추적 설정 / Global Object Tracking Configuration
+# ------------------------------------------------------------------------------
+objects:
+  track:
+    - person
+    - car
+    - motorcycle
+    - cat
+    - dog
+  filters:
+    person:
+      min_score: 0.5
+      threshold: 0.70
+    car:
+      min_score: 0.5
+      threshold: 0.70
+
+# ------------------------------------------------------------------------------
+# 카메라 설정 (Zone 포함) / Camera Configuration (with Zones)
+# ------------------------------------------------------------------------------
+cameras:
+
+  # ============================================================
+  # 카메라: 입구 (Zone 고급 설정 예시)
+  # Camera: Entrance (Advanced Zone configuration example)
+  #
+  # Zone 좌표 안내 / Zone Coordinate Guide:
+  #   - 좌표는 (x,y) 픽셀 쌍의 다각형으로 정의합니다.
+  #   - Coordinates are polygon pairs (x,y) in pixel space.
+  #   - Frigate Web UI > 카메라 > 설정에서 시각적으로 Zone 그리기 가능
+  #   - You can visually draw zones in Frigate Web UI > Camera > Settings
+  #   - 아래 예시는 1280x720 해상도 기준 / Example based on 1280x720 resolution
+  # ============================================================
+  entrance:
+    ffmpeg:
+      inputs:
+        # 메인 스트림: 녹화용 / Main stream: for recording
+        - path: rtsp://USERNAME:PASSWORD@192.168.1.101:554/stream1
+          roles:
+            - record
+
+        # 서브 스트림: 탐지용 / Sub-stream: for detection
+        - path: rtsp://USERNAME:PASSWORD@192.168.1.101:554/stream2
+          roles:
+            - detect
+
+      hwaccel_args: preset-rpi-64-h264
+
+    detect:
+      enabled: true
+      width: 1280
+      height: 720
+      fps: 5
+
+    # ----------------------------------------------------------
+    # Zone 설정 / Zone Configuration
+    # 각 Zone은 다각형 꼭짓점 좌표의 목록입니다.
+    # Each zone is a list of polygon vertex coordinates.
+    # ----------------------------------------------------------
+    zones:
+      # Zone 1: 입구 존 — 정문 앞 일반 진입 구역
+      # Zone 1: Entry zone — general entry area in front of main gate
+      entry_zone:
+        coordinates: 200,400,600,400,600,720,200,720
+        # 좌하단(200,400) → 우하단(600,400) → 우상단(600,720) → 좌상단(200,720)
+        # Bottom-left(200,400) → Bottom-right(600,400) → etc.
+        objects:
+          - person             # 이 Zone에서 사람만 추적
+          - car
+
+      # Zone 2: 금지 구역 존 — 출입 금지 구역 (창고, 서버실 앞 등)
+      # Zone 2: Restricted zone — no-entry area (storage, server room, etc.)
+      restricted_zone:
+        coordinates: 700,0,1280,0,1280,350,700,350
+        # 우상단 영역 / Upper-right area
+        objects:
+          - person             # 금지 구역: 사람 감지 시 알림
+          # car은 금지 구역에서 제외 (불필요한 알림 방지)
+
+      # Zone 3: 주차 구역 — 차량 주차 허용 구역
+      # Zone 3: Parking area — designated vehicle parking zone
+      parking_area:
+        coordinates: 0,450,250,450,250,720,0,720
+        objects:
+          - car
+          - motorcycle
+
+    # ----------------------------------------------------------
+    # MQTT 알림 설정 / MQTT Notification Settings
+    # required_zones: 특정 Zone에 있을 때만 MQTT 이벤트 게시
+    # required_zones: publish MQTT events only when object is in these zones
+    # ----------------------------------------------------------
+    mqtt:
+      enabled: true
+      timestamp: true
+      bounding_box: true
+      crop: true
+      quality: 85
+      required_zones:
+        # 아래 Zone 중 하나 이상에 있을 때만 MQTT 이벤트 발생
+        # MQTT event fires only when object is in at least one of these zones
+        - entry_zone
+        - restricted_zone
+
+    # ----------------------------------------------------------
+    # 카메라별 객체 필터 / Per-Camera Object Filters
+    # ----------------------------------------------------------
+    objects:
+      track:
+        - person
+        - car
+        - motorcycle
+      filters:
+        person:
+          min_score: 0.55
+          threshold: 0.75
+          required_zones:
+            # 탐지는 전체 화면에서 하되, 이벤트/알림은 Zone 진입 시만
+            # Detect globally, but create events only when entering zones
+            - entry_zone
+            - restricted_zone
+        car:
+          min_score: 0.50
+          threshold: 0.70
+
+  # ============================================================
+  # 카메라: 주차장 (간단한 Zone 예시)
+  # Camera: Parking Lot (Simple Zone example)
+  # ============================================================
+  parking_lot:
+    ffmpeg:
+      inputs:
+        - path: rtsp://USERNAME:PASSWORD@192.168.1.102:554/main
+          roles:
+            - record
+        - path: rtsp://USERNAME:PASSWORD@192.168.1.102:554/sub
+          roles:
+            - detect
+
+      hwaccel_args: preset-rpi-64-h264
+
+    detect:
+      enabled: true
+      width: 1920
+      height: 1080
+      fps: 3                # 주차장은 낮은 fps로 부하 절감
+
+    zones:
+      # Zone: 차량 진출입 게이트 구역
+      # Zone: Vehicle gate entry/exit area
+      gate_zone:
+        coordinates: 800,600,1920,600,1920,1080,800,1080
+        objects:
+          - car
+          - truck
+          - motorcycle
+
+      # Zone: 보행자 통로 구역
+      # Zone: Pedestrian walkway area
+      walkway_zone:
+        coordinates: 0,700,400,700,400,1080,0,1080
+        objects:
+          - person
+
+    mqtt:
+      enabled: true
+      timestamp: true
+      bounding_box: true
+      required_zones:
+        - gate_zone
+        - walkway_zone
+
+    objects:
+      track:
+        - person
+        - car
+        - truck
+        - motorcycle
+      filters:
+        car:
+          min_score: 0.55
+          threshold: 0.75
+        truck:
+          min_score: 0.50
+          threshold: 0.70
+        person:
+          min_score: 0.50
+          threshold: 0.70
+
+    record:
+      enabled: true
+      retain:
+        days: 7
+        mode: motion
+      events:
+        retain:
+          default: 7
+          mode: active_objects
+
+# ------------------------------------------------------------------------------
+# Birdseye 전체 카메라 오버뷰 / Birdseye All-Camera Overview
+# 모든 카메라를 단일 화면으로 모니터링합니다.
+# Monitor all cameras in a single view.
+# ------------------------------------------------------------------------------
+birdseye:
+  enabled: true
+  width: 1280
+  height: 720
+  quality: 8
+  mode: objects            # 이벤트 발생 카메라만 표시
+
+# ------------------------------------------------------------------------------
+# Home Assistant 연동 알림 예시 / Home Assistant Integration Example
+#
+# HA automation.yaml에 아래 자동화를 추가하면 Zone 진입 시 알림 수신 가능
+# Add this automation to HA's automation.yaml to receive zone alerts:
+#
+# - alias: "Frigate 금지 구역 침입 알림"
+#   trigger:
+#     platform: mqtt
+#     topic: frigate/entrance/person/snapshot
+#   condition:
+#     condition: template
+#     value_template: >
+#       {{ trigger.payload_json.current_zones | selectattr('equalto', 'restricted_zone') | list | length > 0 }}
+#   action:
+#     service: notify.mobile_app_your_phone
+#     data:
+#       title: "⚠️ 금지 구역 침입 감지"
+#       message: "{{ trigger.payload_json.label }} 감지됨 ({{ trigger.payload_json.camera }})"
+#
+# Frigate → HA 연동 공식 문서:
+#   https://docs.frigate.video/integrations/home-assistant
+# ------------------------------------------------------------------------------

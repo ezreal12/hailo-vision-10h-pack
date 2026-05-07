@@ -1,0 +1,155 @@
+# ==============================================================================
+# Frigate NVR + Hailo-8L 기본 단일 카메라 탐지 설정 예제
+# Basic Single Camera Detection with Hailo-8L
+#
+# 대상 환경 / Target environment:
+#   - Raspberry Pi 5 + Hailo-8L (AI HAT)
+#   - Frigate NVR 0.14+
+#
+# ⚠️  주의 / WARNING:
+#   Hailo-10H (AI HAT+ 2, 40 TOPS) VLM은 현재 Frigate 미지원
+#   Hailo-10H VLM is NOT supported in Frigate yet (planned for 0.19+)
+#   이 파일은 Hailo-8L CNN 기반 객체 탐지 예제입니다.
+#   This file demonstrates CNN-based object detection using Hailo-8L only.
+#
+# Community PR (Hailo-10H VLM): https://github.com/blakeblackshear/frigate/pull/22916
+# ==============================================================================
+
+# ------------------------------------------------------------------------------
+# MQTT 브로커 설정 / MQTT Broker Configuration
+# Frigate 이벤트를 MQTT로 게시합니다 (Home Assistant 연동 등에 활용)
+# Frigate publishes events to MQTT (useful for Home Assistant integration)
+# ------------------------------------------------------------------------------
+mqtt:
+  enabled: true
+  host: localhost          # MQTT 브로커 주소 / Broker host
+  port: 1883               # 기본 MQTT 포트 / Default MQTT port
+  # topic_prefix: frigate  # 기본값, 변경 가능 / Default prefix, customizable
+  # client_id: frigate     # 기본 클라이언트 ID / Default client ID
+  # user: mqtt_user        # MQTT 인증 사용 시 / If auth required
+  # password: mqtt_pass    # MQTT 패스워드 / MQTT password
+
+# ------------------------------------------------------------------------------
+# Hailo-8L 탐지기 설정 / Hailo-8L Detector Configuration
+# Hailo-8L NPU를 PCIe 인터페이스로 사용합니다.
+# Uses Hailo-8L NPU via PCIe interface.
+# ------------------------------------------------------------------------------
+detectors:
+  hailo8l:
+    type: hailo8l           # Frigate 내장 Hailo-8L 탐지기 타입
+    device: PCIe            # Hailo-8L은 PCIe 인터페이스 사용
+    # num_threads: 2        # 병렬 추론 스레드 수 (선택)
+
+# ------------------------------------------------------------------------------
+# 모델 설정 / Model Configuration
+# Hailo-8L 전용으로 컴파일된 YOLOv8 HEF 파일을 사용합니다.
+# Uses YOLOv8 HEF compiled specifically for Hailo-8L.
+# ------------------------------------------------------------------------------
+model:
+  path: /hailo-models/yolov8s_hailo8l.hef  # HEF 파일 경로 (hailo8l 전용)
+  width: 640              # 모델 입력 너비 (픽셀) / Model input width
+  height: 640             # 모델 입력 높이 (픽셀) / Model input height
+  input_tensor: nhwc      # 입력 텐서 형식 / Input tensor format
+  input_pixel_format: rgb # 입력 픽셀 포맷 / Input pixel format
+  # labelmap_path 미설정 시 COCO 80 클래스 기본 사용
+  # If unset, uses default COCO 80-class labelmap
+
+# ------------------------------------------------------------------------------
+# 전역 객체 추적 설정 / Global Object Tracking Configuration
+# 모든 카메라에 공통 적용됩니다 (카메라별 오버라이드 가능)
+# Applied to all cameras (can be overridden per camera)
+# ------------------------------------------------------------------------------
+objects:
+  track:
+    - person    # 사람
+    - car       # 자동차
+    - cat       # 고양이
+    - dog       # 개
+  filters:
+    person:
+      min_score: 0.5        # 최소 신뢰도 / Minimum confidence score
+      threshold: 0.7        # 이벤트 발생 임계값 / Event trigger threshold
+      min_area: 5000        # 최소 바운딩 박스 크기(픽셀²) / Min bounding box area
+      max_area: 100000      # 최대 바운딩 박스 크기(픽셀²) / Max bounding box area
+    car:
+      min_score: 0.5
+      threshold: 0.7
+    cat:
+      min_score: 0.45
+      threshold: 0.65
+    dog:
+      min_score: 0.45
+      threshold: 0.65
+
+# ------------------------------------------------------------------------------
+# 카메라 설정 / Camera Configuration
+# 단일 카메라 예시: 현관문 / Single camera example: front door
+# ------------------------------------------------------------------------------
+cameras:
+  front_door:
+    # RTSP 스트림 설정 / RTSP stream configuration
+    ffmpeg:
+      inputs:
+        # 메인 스트림: 고화질, 녹화용 / Main stream: high quality for recording
+        - path: rtsp://USERNAME:PASSWORD@192.168.1.100:554/stream1
+          roles:
+            - record  # 녹화에 사용
+            - audio   # 오디오 (지원 시)
+
+        # 서브 스트림: 저화질, 탐지용 (Hailo-8L 추론 부하 감소)
+        # Sub-stream: low quality for detection (reduces Hailo-8L inference load)
+        - path: rtsp://USERNAME:PASSWORD@192.168.1.100:554/stream2
+          roles:
+            - detect  # 탐지에 사용
+
+      # FFmpeg 하드웨어 가속 (Raspberry Pi 5 V4L2)
+      # Hardware acceleration for Raspberry Pi 5
+      hwaccel_args: preset-rpi-64-h264
+
+    # 탐지 설정 / Detection settings
+    detect:
+      enabled: true
+      width: 1280           # 탐지용 프레임 너비
+      height: 720           # 탐지용 프레임 높이
+      fps: 5                # 탐지 프레임레이트 (Hailo-8L 처리 속도 고려)
+
+    # 녹화 설정 / Recording settings
+    record:
+      enabled: true
+      retain:
+        days: 3             # 일반 녹화 보존 일수
+        mode: motion        # motion: 움직임 있는 구간만 보존
+      events:
+        retain:
+          default: 7        # 이벤트 클립 보존 일수
+          mode: active_objects  # 객체 감지된 구간
+
+    # 스냅샷 설정 / Snapshot settings
+    snapshots:
+      enabled: true
+      timestamp: true       # 타임스탬프 오버레이
+      bounding_box: true    # 바운딩 박스 표시
+      retain:
+        default: 7          # 스냅샷 보존 일수
+
+    # 이 카메라의 객체 추적 (전역 설정 오버라이드)
+    # Per-camera object tracking (overrides global)
+    objects:
+      track:
+        - person
+        - car
+        - cat
+        - dog
+
+    # 모션 마스크: 탐지 제외 영역 (픽셀 좌표 또는 비율)
+    # Motion mask: exclude areas from detection
+    # motion:
+    #   mask:
+    #     - 0,0,1280,100   # 상단 HUD 영역 제외 (x1,y1,x2,y2 형식)
+
+# ------------------------------------------------------------------------------
+# Frigate 웹 UI 설정 / Frigate Web UI Settings
+# ------------------------------------------------------------------------------
+# ui:
+#   live_mode: mse          # 라이브 뷰 모드 (mse / jsmpeg / webrtc)
+#   timezone: Asia/Seoul    # 타임존 설정

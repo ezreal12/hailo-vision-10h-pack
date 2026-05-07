@@ -1,0 +1,267 @@
+# ==============================================================================
+# Frigate NVR + Hailo-8L 다중 카메라 탐지 설정 예제
+# Multi-Camera Detection with Hailo-8L
+#
+# 대상 환경 / Target environment:
+#   - Raspberry Pi 5 + Hailo-8L (AI HAT)
+#   - Frigate NVR 0.14+
+#   - 카메라 3대: 현관(front_door), 뒷마당(back_yard), 차고(garage)
+#
+# ⚠️  주의 / WARNING:
+#   Hailo-10H (AI HAT+ 2, 40 TOPS) VLM은 현재 Frigate 미지원
+#   Hailo-10H VLM is NOT supported in Frigate yet (planned for 0.19+)
+#   이 파일은 Hailo-8L CNN 기반 객체 탐지 예제입니다.
+#   This file demonstrates CNN-based object detection using Hailo-8L only.
+#
+# Community PR (Hailo-10H VLM): https://github.com/blakeblackshear/frigate/pull/22916
+# ==============================================================================
+
+# ------------------------------------------------------------------------------
+# MQTT 브로커 설정 / MQTT Broker Configuration
+# ------------------------------------------------------------------------------
+mqtt:
+  enabled: true
+  host: localhost          # MQTT 브로커 주소 / Broker host
+  port: 1883               # 기본 MQTT 포트 / Default MQTT port
+  topic_prefix: frigate    # MQTT 토픽 접두사 / MQTT topic prefix
+  # user: mqtt_user        # MQTT 인증 사용 시 / If auth required
+  # password: mqtt_pass    # MQTT 패스워드 / MQTT password
+
+# ------------------------------------------------------------------------------
+# Hailo-8L 탐지기 설정 / Hailo-8L Detector Configuration
+# 다중 카메라 환경에서도 단일 Hailo-8L NPU가 모든 카메라를 처리합니다.
+# A single Hailo-8L NPU handles all cameras in multi-camera setups.
+# ------------------------------------------------------------------------------
+detectors:
+  hailo8l:
+    type: hailo8l           # Frigate 내장 Hailo-8L 탐지기 타입
+    device: PCIe            # Hailo-8L은 PCIe 인터페이스 사용
+    # num_threads: 3        # 다중 카메라 시 스레드 수 늘리기 권장
+
+# ------------------------------------------------------------------------------
+# 모델 설정 / Model Configuration
+# 다중 카메라 처리를 위해 경량 모델(nano) 사용 권장
+# For multi-camera setups, lighter model (nano) is recommended
+# ------------------------------------------------------------------------------
+model:
+  path: /hailo-models/yolov8s_hailo8l.hef  # HEF 파일 경로 (hailo8l 전용)
+  # 경량화 모델: /hailo-models/yolov8n_hailo8l.hef (3대 이상 카메라에 권장)
+  # Lightweight: /hailo-models/yolov8n_hailo8l.hef (recommended for 3+ cameras)
+  width: 640
+  height: 640
+  input_tensor: nhwc
+  input_pixel_format: rgb
+
+# ------------------------------------------------------------------------------
+# 전역 기록 설정 / Global Record Configuration
+# 모든 카메라에 기본 적용됩니다 (카메라별 오버라이드 가능)
+# Applied to all cameras by default (overridable per camera)
+# ------------------------------------------------------------------------------
+record:
+  enabled: true
+  retain:
+    days: 3                 # 일반 녹화 기본 보존 일수 / Default retention days
+    mode: motion            # motion: 움직임 구간만 / Motion segments only
+  events:
+    retain:
+      default: 7            # 이벤트 클립 보존 일수 / Event clip retention days
+      mode: active_objects  # 객체 감지된 구간 보존 / Retain active object segments
+
+# ------------------------------------------------------------------------------
+# 전역 스냅샷 설정 / Global Snapshot Configuration
+# ------------------------------------------------------------------------------
+snapshots:
+  enabled: true
+  timestamp: true           # 타임스탬프 오버레이 / Timestamp overlay
+  bounding_box: true        # 바운딩 박스 표시 / Show bounding box
+  retain:
+    default: 7              # 스냅샷 보존 일수 / Snapshot retention days
+
+# ------------------------------------------------------------------------------
+# 카메라 설정 / Camera Configuration
+# 3개 카메라: 현관문 / 뒷마당 / 차고
+# 3 cameras: front door / back yard / garage
+# ------------------------------------------------------------------------------
+cameras:
+
+  # ============================================================
+  # 카메라 1: 현관문 / Camera 1: Front Door
+  # 목적: 방문자 감지 (사람 위주) / Purpose: Visitor detection (person-focused)
+  # ============================================================
+  front_door:
+    ffmpeg:
+      inputs:
+        # 메인 스트림: 고화질 녹화용 / Main stream: high quality for recording
+        - path: rtsp://USERNAME:PASSWORD@192.168.1.101:554/stream1
+          roles:
+            - record
+
+        # 서브 스트림: 저화질 탐지용 / Sub-stream: low quality for detection
+        - path: rtsp://USERNAME:PASSWORD@192.168.1.101:554/stream2
+          roles:
+            - detect
+
+      # Raspberry Pi 5 하드웨어 가속 / RPi5 hardware acceleration
+      hwaccel_args: preset-rpi-64-h264
+
+    detect:
+      enabled: true
+      width: 1280
+      height: 720
+      fps: 5                # 현관 카메라: 5fps로 빠른 탐지
+
+    # 현관: 사람 탐지 위주 / Front door: person-detection focused
+    objects:
+      track:
+        - person            # 방문자 감지 최우선
+        - car               # 차량 진입도 감지
+      filters:
+        person:
+          min_score: 0.55   # 현관은 높은 신뢰도 요구
+          threshold: 0.75
+          min_area: 3000    # 가까운 거리이므로 작은 영역도 감지
+        car:
+          min_score: 0.5
+          threshold: 0.70
+
+  # ============================================================
+  # 카메라 2: 뒷마당 / Camera 2: Back Yard
+  # 목적: 야외 침입 및 동물 감지 / Purpose: Outdoor intrusion and animal detection
+  # ============================================================
+  back_yard:
+    ffmpeg:
+      inputs:
+        # 메인 스트림 (녹화용) / Main stream (recording)
+        - path: rtsp://USERNAME:PASSWORD@192.168.1.102:554/ch01/main
+          roles:
+            - record
+
+        # 서브 스트림 (탐지용) / Sub-stream (detection)
+        - path: rtsp://USERNAME:PASSWORD@192.168.1.102:554/ch01/sub
+          roles:
+            - detect
+
+      hwaccel_args: preset-rpi-64-h264
+
+    detect:
+      enabled: true
+      width: 1920           # 넓은 야외 공간: 고해상도 탐지
+      height: 1080
+      fps: 3                # 뒷마당: 3fps로 부하 절감
+
+    # 뒷마당: 사람 + 동물 위주 / Back yard: person + animal focused
+    objects:
+      track:
+        - person            # 침입자 감지
+        - cat               # 고양이
+        - dog               # 개
+        - bird              # 조류 (COCO 클래스 포함)
+      filters:
+        person:
+          min_score: 0.5
+          threshold: 0.70
+          min_area: 2000    # 먼 거리 감지를 위해 최소 면적 낮춤
+          max_area: 200000
+        cat:
+          min_score: 0.40
+          threshold: 0.60
+        dog:
+          min_score: 0.40
+          threshold: 0.60
+        bird:
+          min_score: 0.35
+          threshold: 0.55
+
+    # 뒷마당 녹화 오버라이드: 더 짧은 보존 기간
+    # Back yard recording override: shorter retention
+    record:
+      enabled: true
+      retain:
+        days: 2
+        mode: motion
+      events:
+        retain:
+          default: 5
+          mode: active_objects
+
+  # ============================================================
+  # 카메라 3: 차고 / Camera 3: Garage
+  # 목적: 차량 출입 및 차고 보안 / Purpose: Vehicle entry and garage security
+  # ============================================================
+  garage:
+    ffmpeg:
+      inputs:
+        # 메인 스트림 (녹화용) / Main stream (recording)
+        - path: rtsp://USERNAME:PASSWORD@192.168.1.103:554/live
+          roles:
+            - record
+
+        # 서브 스트림 (탐지용) / Sub-stream (detection)
+        - path: rtsp://USERNAME:PASSWORD@192.168.1.103:554/sub
+          roles:
+            - detect
+
+      hwaccel_args: preset-rpi-64-h264
+
+    detect:
+      enabled: true
+      width: 1280
+      height: 720
+      fps: 5
+
+    # 차고: 차량 + 사람 위주 / Garage: vehicle + person focused
+    objects:
+      track:
+        - car               # 차량 진출입 감지 (최우선)
+        - motorcycle        # 오토바이
+        - person            # 사람도 감지
+        - truck             # 트럭 (배달 차량 등)
+      filters:
+        car:
+          min_score: 0.55   # 차고는 차량 탐지 정확도 높게
+          threshold: 0.75
+          min_area: 8000    # 차량은 상대적으로 큰 면적
+        motorcycle:
+          min_score: 0.45
+          threshold: 0.65
+        person:
+          min_score: 0.50
+          threshold: 0.70
+        truck:
+          min_score: 0.50
+          threshold: 0.70
+
+    # 차고 녹화: 이벤트 중심 / Garage recording: event-focused
+    record:
+      enabled: true
+      retain:
+        days: 5             # 차고는 더 긴 보존 기간
+        mode: motion
+      events:
+        retain:
+          default: 14       # 차량 관련 이벤트는 2주 보존
+          mode: active_objects
+
+    # 차고 스냅샷: 차량 번호판 인식 위해 고화질 유지
+    # Garage snapshots: high quality for license plate recognition
+    snapshots:
+      enabled: true
+      timestamp: true
+      bounding_box: true
+      crop: true            # 객체 크롭 이미지 저장
+      retain:
+        default: 14
+
+# ------------------------------------------------------------------------------
+# Birdseye (전체 카메라 오버뷰) / Birdseye (All-camera Overview)
+# 모든 카메라를 단일 화면에 표시합니다.
+# Displays all cameras in a single view.
+# ------------------------------------------------------------------------------
+birdseye:
+  enabled: true
+  width: 1280
+  height: 720
+  quality: 8               # 화질 (1-31, 낮을수록 고화질) / Quality (lower = better)
+  mode: objects            # objects: 이벤트 발생 카메라만 표시
+  # mode: motion           # motion: 움직임 감지 카메라만 표시
+  # mode: continuous       # continuous: 항상 모든 카메라 표시

@@ -1,0 +1,2 @@
+model_name,quantization,accuracy,fps,memory_gb,watt,ttft_ms
+qwen2-vl-2b,a8w4,-1.0,7.657954,0.045257568359375,-1.0,322.97863819286994
