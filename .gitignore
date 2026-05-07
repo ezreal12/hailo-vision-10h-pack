@@ -1,0 +1,60 @@
+# 대용량 바이너리 — Git LFS 미사용 시 제외
+*.whl
+*.hef
+*.deb
+*.bin
+*.safetensors
+*.gguf
+*.pt
+*.pth
+*.har
+*.hn
+
+# Python 캐시
+__pycache__/
+*.pyc
+*.pyo
+*.pyd
+.Python
+*.egg-info/
+dist/
+build/
+.venv/
+venv/
+
+# 개발 캐시
+.mypy_cache/
+.pytest_cache/
+.ruff_cache/
+
+# 환경 변수 / 시크릿
+.env
+.env.local
+.env.production
+
+# 로그
+*.log
+hailort.log
+
+# Claude 백업 (임시)
+.claude-backup-*/
+
+# Claude 내부 상태 (커밋 불필요)
+.claude/state/
+.claude/logs/
+.memory/
+
+# macOS
+.DS_Store
+
+# IDE
+.vscode/
+.idea/
+*.swp
+*.swo
+
+# gstshark 프로파일링 결과
+gstshark_*/
+
+# 테스트용 이미지
+test.png
