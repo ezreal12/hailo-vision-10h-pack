@@ -1,0 +1,36 @@
+# HEF 파일 (용량 초과)
+*.hef
+*.har
+
+# Python
+__pycache__/
+*.pyc
+*.pyo
+.venv/
+venv/
+*.egg-info/
+dist/
+build/
+
+# 환경 설정
+.env
+.env.local
+
+# 벤치마크 결과 원본 로그 (CSV 결과 파일은 포함)
+benchmark/raw_logs/
+benchmark/results/*.jsonl
+
+# macOS
+.DS_Store
+Thumbs.db
+
+# 모델 웨이트 (대용량)
+*.bin
+*.safetensors
+*.gguf
+*.pt
+*.pth
+
+# HAR 중간 파일
+*.har
+*.hn
