@@ -1,0 +1,31 @@
+# === 모델 변환 (ONNX 파이프라인) ===
+torch>=2.1.0,<2.3.0
+transformers>=4.45.0
+optimum>=1.16.0
+onnx>=1.15.0
+onnxruntime>=1.16.0
+accelerate>=0.26.0
+
+# === Hailo DFC ===
+# hailo-dataflow-compiler는 pip install 불가
+# Hailo 개발자 포털(https://hailo.ai/developer-zone/)에서 .whl 수동 다운로드 후 설치:
+#   pip install hailo_dataflow_compiler-*.whl
+# 지원 버전: Python 3.8~3.10, Ubuntu 20.04/22.04
+# 필요 HailoRT 버전: 4.23
+
+# === 벤치마크 ===
+psutil>=5.9.0
+pandas>=2.0.0
+matplotlib>=3.7.0
+seaborn>=0.12.0
+scipy>=1.11.0
+
+# === 전력 측정 (Raspberry Pi 전용) ===
+# pi-ina219>=1.1.0  # RPi에서만 설치 가능
+
+# === 유틸 ===
+tqdm>=4.66.0
+pyyaml>=6.0
+requests>=2.31.0
+pillow>=10.0.0
+numpy>=1.24.0,<2.0.0

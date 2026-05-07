@@ -1,0 +1,32 @@
+version: "3.8"
+
+services:
+  converter:
+    build:
+      context: ..
+      dockerfile: scripts/Dockerfile
+      args:
+        - DFC_WHL=${DFC_WHL:-}
+    image: hailo-dfc-env:latest
+    container_name: hailo-dfc-convert
+    volumes:
+      - ..:/workspace
+      - ~/.cache/huggingface:/root/.cache/huggingface
+    working_dir: /workspace
+    environment:
+      - HF_HOME=/root/.cache/huggingface
+      - PYTHONPATH=/workspace
+    # 변환 스크립트 예시:
+    # command: python scripts/convert_qwen25_vl_3b.py --quant int8
+    command: /bin/bash
+
+  # 벤치마크 실행 (Raspberry Pi에서는 직접 실행 권장)
+  benchmark:
+    image: hailo-dfc-env:latest
+    container_name: hailo-benchmark
+    volumes:
+      - ..:/workspace
+    working_dir: /workspace
+    command: python -m benchmark.run_benchmark --all
+    profiles:
+      - benchmark
