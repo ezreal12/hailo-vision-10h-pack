@@ -8,6 +8,7 @@
 
 ## 목차
 
+0. [Claude Code 에이전트 인수인계 (NEW)](#0-claude-code-에이전트-인수인계)
 1. [전제 조건](#1-전제-조건)
 2. [디렉토리 구조](#2-디렉토리-구조)
 3. [Step 1: Docker 이미지 빌드](#3-step-1-docker-이미지-빌드)
@@ -15,6 +16,132 @@
 5. [Step 3: HEF → RPi5 배포 (SCP)](#5-step-3-hef--rpi5-배포-scp)
 6. [Step 4: RPi5에서 벤치마크 실행](#6-step-4-rpi5에서-벤치마크-실행)
 7. [트러블슈팅](#7-트러블슈팅)
+
+---
+
+## 0. Claude Code 에이전트 인수인계
+
+> **이 섹션은 다음 Claude Code 세션을 시작하는 에이전트를 위한 것입니다.**  
+> 플랜 파일, 현재 Todo 상태, 실행 환경별 역할 분리를 정리합니다.
+
+### 0-1. 프로젝트 컨텍스트
+
+- **프로젝트 루트**: `/home/siusiu/hailo-vlm-handover/`
+- **메인 플랜 파일**: `docs/plans/2026-05-03-hailo-vision-10h-pack-dev.md`
+- **보조 플랜 파일**: `docs/plans/2026-05-07-hef-benchmark-accuracy.md`
+- **RPi5 주소**: `siusiu@192.168.0.92`
+- **현재 세션 위치**: RPi5 (`/home/siusiu/hailo-vlm-handover`)
+
+### 0-2. 현재 Todo 상태 (재현용)
+
+다음 Todo는 새 세션에서 **반드시 동일하게 재생성**해야 합니다:
+
+```
+#20 [in_progress] [A-2] Docker 이미지 빌드 (Ubuntu PC)
+     → Ubuntu PC에서 수행. hailo-vision-10h-pack/ 디렉토리에서 docker build
+
+#21 [pending] [A-3][병렬 그룹] Qwen2.5-VL-3B HEF 변환 (Ubuntu PC)
+     → blocked by #20
+
+#22 [pending] [A-4][병렬 그룹] Moondream 3 HEF 변환 (Ubuntu PC)
+     → blocked by #20
+
+#23 [pending] [A-5][병렬 그룹] Llama-3.2-3B HEF 변환 (Ubuntu PC, HF_TOKEN 필요)
+     → blocked by #20. meta-llama gated model → HF 토큰 필수
+
+#24 [pending] [A-6][병렬 그룹] Kanana-2B HEF 변환 (Ubuntu PC)
+     → blocked by #20
+
+#25 [pending] [A-7][병렬 그룹] Exaone-2B HEF 변환 (Ubuntu PC)
+     → blocked by #20
+
+#26 [pending] [A-8] HEF 파일 → RPi5 전송 (SCP)
+     → blocked by #21,#22,#23,#24,#25
+     → Ubuntu PC → RPi5로 scp 전송
+
+#27 [pending] [B-1] 전체 모델 벤치마크 실행 (RPi5)
+     → blocked by #26
+     → RPi5에서 실행: python -m benchmark.run_benchmark --all
+
+#28 [pending] [B-2] README 실측값 업데이트
+     → blocked by #27
+     → 벤치마크 결과를 hailo-vision-10h-pack/README.md에 반영
+```
+
+### 0-3. 실행 환경별 역할 분리
+
+> **핵심 제약**: Hailo DFC(HEF 변환)는 Ubuntu 22.04 x86_64 전용입니다.  
+> RPi5(ARM64)에서는 DFC를 실행할 수 없습니다.
+
+```
+┌─────────────────────────────────────────────────────────────────┐
+│ Ubuntu PC (x86_64, Ubuntu 22.04)                                │
+│                                                                 │
+│  #20  Docker 이미지 빌드                                        │
+│  #21  Qwen2.5-VL-3B HEF 변환     ─┐                            │
+│  #22  Moondream 3 HEF 변환        │ 병렬 실행 가능              │
+│  #23  Llama-3.2-3B HEF 변환      ─┤ (tmux 권장)               │
+│  #24  Kanana-2B HEF 변환          │                            │
+│  #25  Exaone-2B HEF 변환         ─┘                            │
+│  #26  HEF → RPi5 SCP 전송                                       │
+└──────────────────────────────────┬──────────────────────────────┘
+                                   │ scp (SSH)
+┌──────────────────────────────────▼──────────────────────────────┐
+│ Raspberry Pi 5 (ARM64, HailoRT 5.2.0)                          │
+│  IP: 192.168.0.92, user: siusiu                                │
+│                                                                 │
+│  #27  벤치마크 실행 (HEF 수신 후)                               │
+│  #28  README 실측값 업데이트                                    │
+└─────────────────────────────────────────────────────────────────┘
+```
+
+### 0-4. 새 에이전트가 시작할 때 수행할 절차
+
+#### Ubuntu PC 에이전트 (HEF 빌드 담당)
+
+```bash
+# 1. 작업 디렉토리 확인
+ls ~/hailo-vlm-handover/hailo-vision-10h-pack/scripts/
+# hailo_dataflow_compiler-5.2.0-py3-none-linux_x86_64.whl 존재 여부 확인
+
+# 2. .whl 없으면 Hailo 개발자 포털에서 다운로드 후 scripts/에 복사
+
+# 3. Todo #20: Docker 빌드
+cd ~/hailo-vlm-handover/hailo-vision-10h-pack
+docker build \
+  --build-arg DFC_WHL=hailo_dataflow_compiler-5.2.0-py3-none-linux_x86_64.whl \
+  -t hailo-dfc-env:latest \
+  -f scripts/Dockerfile \
+  .
+
+# 4. Todo #21~#25: HEF 변환 (병렬, Section 4 참조)
+# 5. Todo #26: SCP 전송 (Section 5 참조)
+```
+
+#### RPi5 에이전트 (벤치마크 담당, HEF 수신 후 실행)
+
+```bash
+# HEF 파일이 models/ 아래에 존재하는지 먼저 확인
+find /home/siusiu/hailo-vlm-handover/hailo-vision-10h-pack/models/ -name "*.hef"
+
+# 존재하면 Todo #27 실행
+cd /home/siusiu/hailo-vlm-handover/hailo-vision-10h-pack
+python -m benchmark.run_benchmark --all
+
+# 결과 확인 후 Todo #28 실행: README.md 업데이트
+```
+
+### 0-5. HEF 변환 예상 소요 시간
+
+| 모델 | 크기 | ONNX 내보내기 | DFC 컴파일 | 합계 |
+|------|------|--------------|-----------|------|
+| Qwen2.5-VL-3B | 3B | ~30분 | ~45분 | ~75분 |
+| Llama-3.2-3B | 3B | ~25분 | ~40분 | ~65분 |
+| Moondream 3 | ~2B | ~20분 | ~35분 | ~55분 |
+| Kanana-2B | 2.1B | ~20분 | ~35분 | ~55분 |
+| Exaone-2B | 2.4B | ~20분 | ~35분 | ~55분 |
+
+> 5개 모델 병렬 변환 시 총 소요 시간: **약 75~90분** (가장 오래 걸리는 모델 기준)
 
 ---
 
